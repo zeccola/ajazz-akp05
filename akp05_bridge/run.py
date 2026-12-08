@@ -143,6 +143,14 @@ and re-rendering everything that was showing (icons and text values
 alike), which previously needed a full add-on restart to get back
 (connect_device()'s own restore logic, now also reachable on demand).
 
+Off is a mode, not a one-shot wipe (since 0.16.0): until display_on,
+nothing is drawn. Updates that arrive meanwhile (a clock, a sensor value)
+are still remembered and echoed back to Home Assistant, so display_on
+draws the latest of everything -- but they no longer redraw their own
+button on the dark panel one by one, which made Off useless as a bedtime
+switch. It also holds across a reconnect (a USB drop in the night) and
+an add-on restart, both of which used to light the panel back up.
+
 Note display_on can only bring back what the add-on still remembers: if
 nothing is stored for any button/bar, it raises brightness onto a screen
 display_off wiped and you get a lit but blank panel, which reads as "the
@@ -337,6 +345,9 @@ BAR_ICONS_PATH = "/data/bar_icons.json"
 BAR_TEXTS_PATH = "/data/bar_texts.json"
 STRIP_TEXT_PATH = "/data/strip_text.json"
 STRIP_URL_PATH = "/data/strip_url.json"
+# The Display switch's state, so Off survives an add-on restart or update
+# instead of the panel lighting back up at the next start.
+DISPLAY_PATH = "/data/display_on.json"
 
 
 def _load_json(path: str, default):
@@ -690,10 +701,11 @@ class Bridge:
         # strip's four splits instead of 1-10 for the buttons.
         self.bar_icons: dict[int, str] = {int(k): v for k, v in _load_json(BAR_ICONS_PATH, {}).items()}
         self.bar_texts: dict[int, str] = {int(k): v for k, v in _load_json(BAR_TEXTS_PATH, {}).items()}
-        # What the Display switch reports: False only after display_off
-        # (dimmed to 0 AND wiped -- see clear_all), True again on
-        # display_on or a (re)connect's full init.
-        self.display_on_state = True
+        # What the Display switch reports: False from display_off (dimmed
+        # to 0 AND wiped -- see clear_all) until display_on. While False
+        # no image upload draws anything (see set_button_image/set_strip),
+        # and it's persisted, so a reconnect or restart keeps it off.
+        self.display_on_state = bool(_load_json(DISPLAY_PATH, True))
         # What the strip is showing, if it's showing text (empty string
         # otherwise -- same one-or-the-other rule as a button's
         # icon-vs-text, but against set_strip/set_strip_chunk images).
@@ -804,7 +816,13 @@ class Bridge:
         # see akp05_device's keepalive note. Without this the panel
         # dropped to minimum brightness every 10 seconds.
         self.device.brightness_provider = lambda: self.brightness
-        self.display_on_state = True
+        if not self.display_on_state:
+            # Display is off: a reconnect (a USB drop in the night, an
+            # add-on restart or update) must not light the panel back up.
+            # full_init has already wiped it; clear_all also takes the
+            # backlight to 0, which the keepalive then holds.
+            self.clear_all()
+            return
         # The init sequence just set 50; apply what we actually want.
         self.set_brightness(self.brightness)
         self._restore_button_displays()
@@ -904,6 +922,12 @@ class Bridge:
 
     def set_brightness(self, value: int):
         value = max(0, min(100, int(value)))
+        if value > 0 and not self.display_on_state:
+            # Off means off: keep it for display_on rather than lighting
+            # up a panel that's meant to stay dark.
+            self._last_nonzero_brightness = value
+            print(f"Display is off -- brightness {value}% saved for when it's turned back on")
+            return
         send_commands(self.device, [crt_command("LIG", [0x00, 0x00, value], self._out_len())])
         self.brightness = value
         if value > 0:
@@ -917,7 +941,11 @@ class Bridge:
         is backlight/PWM only, content stays faintly visible at 0%), so
         this is what display_off (below) uses under a clearer name for
         that specific use case. Doesn't touch button_icons -- the add-on
-        still remembers what was showing, so display_on can restore it."""
+        still remembers what was showing, so display_on can restore it.
+
+        Stays off until display_on: uploads are skipped while
+        display_on_state is False (see set_button_image/set_strip), and
+        the state is persisted for reconnects and restarts."""
         out_len = self._out_len()
         send_commands(self.device, [
             crt_command("LIG", [0x00, 0x00, 0], out_len),
@@ -927,6 +955,8 @@ class Bridge:
         ])
         self.brightness = 0
         self.display_on_state = False
+        _save_json(DISPLAY_PATH, False)
+        print("Display off -- updates are remembered but not drawn until it's turned back on")
         self.publish_state()
 
     def display_on(self):
@@ -944,6 +974,7 @@ class Bridge:
         real logs showed four full restores inside two minutes."""
         was_off = not self.display_on_state
         self.display_on_state = True
+        _save_json(DISPLAY_PATH, True)
         self.set_brightness(self._last_nonzero_brightness)
         if was_off:
             self._restore_button_displays()
@@ -978,6 +1009,12 @@ class Bridge:
         # every text/icon refresh silently dragged the panel back to
         # 50% within seconds of setting anything else. Pass what the
         # light entity currently says instead.
+        if not self.display_on_state:
+            # Display is off: draw nothing. The caller still records the
+            # new value, so display_on's restore shows the latest. (This
+            # used to upload anyway, so each clock tick or sensor update
+            # lit its own button back up on the "off" panel.)
+            return
         started = time.monotonic()
         upload_image(self.device, BUTTON_TO_WIRE_KEY[button], jpeg_bytes, brightness=self.brightness)
         print(f"Uploaded button {button} image ({len(jpeg_bytes)} bytes) in {(time.monotonic() - started) * 1000:.0f}ms")
@@ -1001,6 +1038,10 @@ class Bridge:
             _save_json(TEXTS_PATH, self.button_texts)
 
     def set_strip(self, jpeg_bytes: bytes):
+        if not self.display_on_state:
+            # Same as set_button_image. Callers have already saved the
+            # strip canvas / remembered text, so display_on redraws it.
+            return
         started = time.monotonic()
         upload_image(self.device, STRIP_WIRE_KEY, jpeg_bytes, brightness=self.brightness)
         print(f"Uploaded strip image ({len(jpeg_bytes)} bytes) in {(time.monotonic() - started) * 1000:.0f}ms")
@@ -1066,7 +1107,9 @@ class Bridge:
             woken = self._strip_url_wake.wait(timeout=STRIP_REFRESH_SECONDS)
             self._strip_url_wake.clear()
             url = self.strip_url
-            if not url or self.device is None:
+            # Display off: don't even fetch -- nothing would be drawn, and
+            # display_on's restore wakes this loop for an immediate paint.
+            if not url or self.device is None or not self.display_on_state:
                 continue
             try:
                 resp = requests.get(url, timeout=30)

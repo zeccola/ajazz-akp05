@@ -313,9 +313,16 @@ automatically once an MQTT broker add-on is running, no setup needed.
   overlapping controls, and turning the light off dimmed to 0% without
   wiping, which looks identical to Display off but isn't). Off dims to
   0% *and* wipes every button/strip image to actual black — brightness 0
-  alone leaves the content faintly visible on this panel. On restores
-  brightness and re-renders everything the add-on remembers (icons,
-  text values, strip text/URL). Note that last part: **On can only bring
+  alone leaves the content faintly visible on this panel. **Off stays
+  off** (since 0.16.0) — it works as a bedtime switch: values that keep
+  arriving while it's off (a clock, a sensor reading) are remembered and
+  echoed back to Home Assistant but not drawn, and Off survives a USB
+  reconnect and an add-on restart or update. (Before 0.16.0 Off was a
+  one-shot wipe: each later update redrew its own button on the dark
+  panel, and a reconnect or restart lit the whole thing back up.) On
+  restores brightness and re-renders everything the add-on remembers
+  (icons, text values, strip text/URL), so you wake up to current
+  values. Note that last part: **On can only bring
   back what's remembered**, so if no button or bar has anything stored,
   it lights a screen that Off wiped and you get a blank panel — which
   looks like the switch did nothing. The panel runs at 100% internally;
