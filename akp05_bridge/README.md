@@ -346,8 +346,8 @@ automatically once an MQTT broker add-on is running, no setup needed.
   that's the only place an invalid name gets reported.
 - **Showing a live value on a button — "text monitor"** — each button
   also has a **Button N Text** entity: push an already-formatted string
-  like `21.4°C` straight to the screen, in [Roboto](https://fonts.google.com/specimen/Roboto)
-  — the same font Home Assistant's own frontend uses, auto-shrunk to
+  like `21.4°C` straight to the screen, in [Inter](https://fonts.google.com/specimen/Inter)
+  — the add-on's text font (Roboto before 0.18.0), auto-shrunk to
   fit. Type into it directly, or for a sensor that should stay in sync,
   a small automation: trigger on the sensor's state, action
   `text.set_value` on `text.ajazz_akp05_button_N_text` — see
@@ -376,7 +376,7 @@ automatically once an MQTT broker add-on is running, no setup needed.
   the next four hours across the strip, one column each: a coloured
   condition icon (night variants after dark), the temperature, and the
   time with the rain chance when it's 10% or more; "Now" sits on a
-  raised card. Rendered by the add-on itself (MDI + Roboto, no Puppet
+  raised card. Rendered by the add-on itself (MDI + Inter, no Puppet
   needed) from slots an automation pushes with the `set_strip_weather`
   action below — copy `weather_strip_automation_example.yaml` from the
   repo root and point it at any weather entity with an hourly forecast.

@@ -73,7 +73,7 @@ Assistant bridge and its web UI.
   ```
 
 - **`akp05_write_strip_text.py`** — write text to the strip, rendered in
-  Roboto (same rendering as the add-on's per-button Text entities —
+  Inter (same rendering as the add-on's per-button Text entities —
   `akp05_icons.build_text`, now sized for the strip too). Auto-shrinks to
   fit the width; still-too-wide text overflows off the edges rather than
   wrapping or scrolling.
@@ -253,7 +253,7 @@ An "Ajazz AKP05" device then appears under Settings → Devices & Services
   needed.
 - **Showing a live value on a button** — each button also has a
   **Button N Text** entity (push an already-formatted string, rendered
-  in Roboto). To keep it in sync with a sensor, an automation calling
+  in Inter). To keep it in sync with a sensor, an automation calling
   `text.set_value` on it — see
   [`text_monitor_automation_example.yaml`](text_monitor_automation_example.yaml).
 - **Showing an entity's on/off state on a button** — via an automation

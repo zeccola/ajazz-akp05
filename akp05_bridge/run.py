@@ -47,7 +47,7 @@ What gets published:
   - homeassistant/text/akp05/button_<n>_text/config (retained) -- a
     second `text` entity per button: pushes an already-formatted string
     (e.g. "21.4°C") straight to the screen via akp05_icons.build_text
-    (Roboto -- same font Home Assistant's own frontend uses --
+    (Inter, the add-on's text font --
     auto-shrunk to fit). A button shows an icon OR a text value, never
     both; setting one clears the other's remembered state for that
     button.
@@ -65,7 +65,7 @@ What gets published:
   - homeassistant/text/akp05/strip_text/config (retained) -- one more
     `text` entity, same idea as button_<n>_text but rendering to the
     full 800x112 touch strip (build_text with the strip's size --
-    Roboto, auto-shrunk to fit the width). The direct answer to "let me
+    Inter, auto-shrunk to fit the width). The direct answer to "let me
     put something on the strip from Home Assistant" without needing the
     base64-image akp05/cmd path. Like a button, the strip shows the
     text OR whatever image was last pushed via set_strip/
@@ -523,7 +523,7 @@ def _icon_discovery_payload(button: int) -> dict:
 def _text_discovery_payload(button: int) -> dict:
     # A second MQTT `text` entity per button: pushes an already-formatted
     # string (e.g. "21.4°C") straight to the screen via akp05_icons.build_text
-    # (Roboto, auto-shrunk to fit). For a live sensor value, an automation
+    # (Inter, auto-shrunk to fit). For a live sensor value, an automation
     # just calls text.set_value on this entity whenever the sensor
     # changes -- see text_monitor_automation_example.yaml.
     return {
@@ -1065,7 +1065,7 @@ class Bridge:
 
     def set_strip_text(self, text: str):
         """Renders text across the whole strip (build_text at
-        STRIP_IMAGE_SIZE -- Roboto, auto-shrunk to fit the width) and
+        STRIP_IMAGE_SIZE -- Inter, auto-shrunk to fit the width) and
         remembers it for restore-after-reconnect, same as a button's
         text. Empty text clears the strip to black and forgets."""
         if text:

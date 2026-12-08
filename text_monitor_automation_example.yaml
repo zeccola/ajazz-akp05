@@ -1,7 +1,7 @@
 # Shows a live sensor value on a button ("text monitor"). One automation
 # per value you want on the panel: trigger on the sensor's state, write
 # the formatted value into that button's "Button N Text" entity with
-# text.set_value, and the add-on renders it (Roboto, auto-shrunk).
+# text.set_value, and the add-on renders it (Inter, auto-shrunk).
 #
 # No special add-on topics involved -- this is just the standard
 # text.set_value action on a normal text entity, so it also works from

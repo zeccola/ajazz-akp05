@@ -4,19 +4,19 @@ Status icons + text rendering for AKP05 button LCDs.
 build_icon() renders any Material Design Icons name (the same "mdi:xxx"
 names used throughout Home Assistant's own UI) -- so any icon name HA
 itself recognizes just works, no manual per-icon drawing. build_text()
-renders arbitrary text (a sensor value, anything) instead, in Roboto --
-the same font Home Assistant's own frontend uses.
+renders arbitrary text (a sensor value, anything) instead, in the text
+font -- Inter since 0.18.0 (Roboto, Home Assistant's own UI font, before).
 
 On first use, downloads and caches these next to this file in
 .mdi_cache/ (git-ignored):
   - materialdesignicons-webfont.ttf + meta.json: the MDI icon font and
     its name -> codepoint lookup, from the @mdi npm packages via jsdelivr
     (~1.3MB + ~2MB).
-  - Roboto.ttf: static Regular (~170KB), from the same jsdelivr CDN as
-    the MDI font above -- see ROBOTO_URL for why both live on one host.
-  - Roboto-Medium.ttf: static Medium (~170KB), same host -- the weather
-    strip's temperatures, which need the heavier stroke to read at a
-    distance on the panel.
+  - Inter.ttf: static Regular (~300KB), from the same jsdelivr CDN as
+    the MDI font above -- see TEXT_FONT_URL for why both live on one host.
+  - Inter-Medium.ttf: static Medium, same host -- the weather strip's
+    temperatures, which need the heavier stroke to read at a distance on
+    the panel.
 
 build_weather_strip() draws the touch strip's weather timeline (now + the
 next few hours) from these same fonts.
@@ -43,28 +43,32 @@ META_PATH = os.path.join(CACHE_DIR, "meta.json")
 FONT_URL = "https://cdn.jsdelivr.net/npm/@mdi/font@latest/fonts/materialdesignicons-webfont.ttf"
 META_URL = "https://cdn.jsdelivr.net/npm/@mdi/svg@latest/meta.json"
 
-# Same font Home Assistant's own frontend uses (OFL-licensed, free to
-# embed same as MDI's font above). Served from jsdelivr -- the same host
-# as the MDI font -- and deliberately NOT from raw.githubusercontent.com
-# where this used to live: that split the two fonts across two hosts, so
-# a network that could reach one but not the other produced working
-# icons and dead text, which is exactly what got reported. One host,
-# one reachability question. Static Regular rather than google/fonts'
-# variable Roboto[wdth,wght].ttf for the same reason -- one less thing
-# that can behave differently on a given Pillow/FreeType build.
-ROBOTO_URL = "https://cdn.jsdelivr.net/npm/@expo-google-fonts/roboto@latest/Roboto_400Regular.ttf"
-ROBOTO_PATH = os.path.join(CACHE_DIR, "Roboto.ttf")
+# The text font: Inter (OFL-licensed, free to embed same as MDI's font
+# above), chosen over Roboto in 0.18.0 for crisper numbers on the panel.
+# Any Google Font can go here -- @expo-google-fonts carries each one as
+# static <Family>_400Regular.ttf / _500Medium.ttf -- and the cached file
+# names change with it, so a stale download of the old font is never
+# picked up. Served from jsdelivr -- the same host as the MDI font -- and
+# deliberately NOT from raw.githubusercontent.com, where the text font
+# used to live: that split the two fonts across two hosts, so a network
+# that could reach one but not the other produced working icons and dead
+# text, which is exactly what got reported. One host, one reachability
+# question. Static weights rather than a variable font for the same
+# reason -- one less thing that can behave differently on a given
+# Pillow/FreeType build.
+TEXT_FONT_URL = "https://cdn.jsdelivr.net/npm/@expo-google-fonts/inter@latest/Inter_400Regular.ttf"
+TEXT_FONT_PATH = os.path.join(CACHE_DIR, "Inter.ttf")
 # Same package and host as Regular above, one weight heavier.
-ROBOTO_MEDIUM_URL = "https://cdn.jsdelivr.net/npm/@expo-google-fonts/roboto@latest/Roboto_500Medium.ttf"
-ROBOTO_MEDIUM_PATH = os.path.join(CACHE_DIR, "Roboto-Medium.ttf")
+TEXT_FONT_MEDIUM_URL = "https://cdn.jsdelivr.net/npm/@expo-google-fonts/inter@latest/Inter_500Medium.ttf"
+TEXT_FONT_MEDIUM_PATH = os.path.join(CACHE_DIR, "Inter-Medium.ttf")
 
 COLOR_ON = (40, 200, 60)
 COLOR_OFF = (200, 40, 40)
 TEXT_COLOR = (230, 230, 230)
 
 _font_cache: dict[int, ImageFont.FreeTypeFont] = {}
-_roboto_cache: dict[int, ImageFont.FreeTypeFont] = {}
-_roboto_medium_cache: dict[int, ImageFont.FreeTypeFont] = {}
+_text_font_cache: dict[int, ImageFont.FreeTypeFont] = {}
+_text_font_medium_cache: dict[int, ImageFont.FreeTypeFont] = {}
 _codepoint_by_name: dict[str, str] | None = None
 
 
@@ -146,10 +150,10 @@ def _font(size: int) -> ImageFont.FreeTypeFont:
     return _font_cache[size]
 
 
-def _ensure_roboto_cached():
+def _ensure_text_font_cached():
     os.makedirs(CACHE_DIR, exist_ok=True)
-    if not os.path.exists(ROBOTO_PATH):
-        _download(ROBOTO_URL, ROBOTO_PATH, "Roboto font, ~170KB")
+    if not os.path.exists(TEXT_FONT_PATH):
+        _download(TEXT_FONT_URL, TEXT_FONT_PATH, "Inter font, ~300KB")
 
 
 def prefetch_fonts():
@@ -162,26 +166,26 @@ def prefetch_fonts():
     neither a restart nor a replug fixing it. Failing here breaks the
     image build loudly instead."""
     _ensure_cached()
-    _ensure_roboto_cached()
-    _ensure_roboto_medium_cached()
+    _ensure_text_font_cached()
+    _ensure_text_font_medium_cached()
 
 
-def _ensure_roboto_medium_cached():
+def _ensure_text_font_medium_cached():
     os.makedirs(CACHE_DIR, exist_ok=True)
-    if not os.path.exists(ROBOTO_MEDIUM_PATH):
-        _download(ROBOTO_MEDIUM_URL, ROBOTO_MEDIUM_PATH, "Roboto Medium font, ~170KB")
+    if not os.path.exists(TEXT_FONT_MEDIUM_PATH):
+        _download(TEXT_FONT_MEDIUM_URL, TEXT_FONT_MEDIUM_PATH, "Inter Medium font, ~300KB")
 
 
-def _roboto_font(size: int) -> ImageFont.FreeTypeFont:
-    if size not in _roboto_cache:
-        _roboto_cache[size] = _load_font(ROBOTO_PATH, size, _ensure_roboto_cached)
-    return _roboto_cache[size]
+def _text_font(size: int) -> ImageFont.FreeTypeFont:
+    if size not in _text_font_cache:
+        _text_font_cache[size] = _load_font(TEXT_FONT_PATH, size, _ensure_text_font_cached)
+    return _text_font_cache[size]
 
 
-def _roboto_medium_font(size: int) -> ImageFont.FreeTypeFont:
-    if size not in _roboto_medium_cache:
-        _roboto_medium_cache[size] = _load_font(ROBOTO_MEDIUM_PATH, size, _ensure_roboto_medium_cached)
-    return _roboto_medium_cache[size]
+def _text_font_medium(size: int) -> ImageFont.FreeTypeFont:
+    if size not in _text_font_medium_cache:
+        _text_font_medium_cache[size] = _load_font(TEXT_FONT_MEDIUM_PATH, size, _ensure_text_font_medium_cached)
+    return _text_font_medium_cache[size]
 
 
 def resolve_icon_name(name: str) -> str:
@@ -225,7 +229,7 @@ def build_icon(name: str, is_on: bool | None, size=BUTTON_IMAGE_SIZE) -> Image.I
 
 def build_text(text: str, size=BUTTON_IMAGE_SIZE, color=TEXT_COLOR) -> Image.Image:
     """Renders arbitrary text (a sensor value, "21.4°C", a media title,
-    whatever) centered in Roboto, auto-shrinking to fit `size` -- unlike
+    whatever) centered in the text font (Inter), auto-shrinking to fit `size` -- unlike
     build_icon this isn't tied to on/off coloring, it's just a plain
     readable value display. Same dark background as build_icon so
     text-monitor buttons and icon buttons look consistent next to each
@@ -243,12 +247,12 @@ def build_text(text: str, size=BUTTON_IMAGE_SIZE, color=TEXT_COLOR) -> Image.Ima
     max_width, max_height = size[0] - 2 * margin, size[1] - 2 * margin
 
     font_size = max(12, int(size[1] * 0.7))
-    font = _roboto_font(font_size)
+    font = _text_font(font_size)
     bbox = draw.textbbox((0, 0), text, font=font)
     w, h = bbox[2] - bbox[0], bbox[3] - bbox[1]
     while (w > max_width or h > max_height) and font_size > 12:
         font_size -= 4
-        font = _roboto_font(font_size)
+        font = _text_font(font_size)
         bbox = draw.textbbox((0, 0), text, font=font)
         w, h = bbox[2] - bbox[0], bbox[3] - bbox[1]
 
@@ -351,8 +355,8 @@ def build_weather_strip(slots: list) -> Image.Image:
     img = Image.new("RGB", (width, height), _STRIP_BG)
     draw = ImageDraw.Draw(img)
 
-    icon_font, temp_font = _font(46 * ss), _roboto_medium_font(34 * ss)
-    drop_font, rain_font = _font(13 * ss), _roboto_medium_font(13 * ss)
+    icon_font, temp_font = _font(46 * ss), _text_font_medium(34 * ss)
+    drop_font, rain_font = _font(13 * ss), _text_font_medium(13 * ss)
     drop = chr(int(codepoints["water"], 16))
     col = width / len(slots)
 
@@ -372,7 +376,7 @@ def build_weather_strip(slots: list) -> Image.Image:
         tw, th, tx, ty = _ink(draw, temp, temp_font)
 
         label = str(slot.get("label", ""))
-        label_font = (_roboto_medium_font if is_now else _roboto_font)(15 * ss)
+        label_font = (_text_font_medium if is_now else _text_font)(15 * ss)
         lw, lh, lx, ly = _ink(draw, label or " ", label_font)
 
         rain = _rain_percent(slot.get("precip"))

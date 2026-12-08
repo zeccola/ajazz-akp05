@@ -1,5 +1,5 @@
 """
-Write text to the AKP05's touch strip (800x112), rendered in Roboto --
+Write text to the AKP05's touch strip (800x112), rendered in Inter --
 the same font/rendering as the Home Assistant add-on's per-button Text
 entities (akp05_icons.build_text), just sized for the strip instead of
 a 112x112 button.

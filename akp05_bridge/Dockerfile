@@ -27,7 +27,7 @@ RUN apk add --no-cache --virtual .build-deps build-base jpeg-dev zlib-dev freety
 # exactly how two rounds of fixes got debugged against an older image.
 COPY run.py akp05_device.py akp05_icons.py config.yaml ./
 
-# Bake the MDI + Roboto fonts into the image rather than fetching them on
+# Bake the MDI + Inter fonts into the image rather than fetching them on
 # the first icon/text render. They cache next to akp05_icons.py, i.e. in
 # this image layer, so a rebuild wiped them and left every icon and text
 # set failing until jsdelivr/GitHub were reachable again -- while button
