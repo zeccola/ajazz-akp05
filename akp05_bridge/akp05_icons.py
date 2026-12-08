@@ -60,7 +60,6 @@ ROBOTO_MEDIUM_PATH = os.path.join(CACHE_DIR, "Roboto-Medium.ttf")
 
 COLOR_ON = (40, 200, 60)
 COLOR_OFF = (200, 40, 40)
-COLOR_UNKNOWN = (120, 120, 120)
 TEXT_COLOR = (230, 230, 230)
 
 _font_cache: dict[int, ImageFont.FreeTypeFont] = {}
@@ -70,11 +69,17 @@ _codepoint_by_name: dict[str, str] | None = None
 
 
 def state_color(is_on: bool | None):
+    """Green/red when a caller tracks on/off state (akp05/cmd set_icon with
+    "state", akp05_homeassistant.py). With no state -- every icon set
+    through a Button/Bar Icon entity -- the icon is drawn in the same
+    white as text, so icons and values sit together on the panel. (That
+    case used to be a mid grey, (120,120,120), which read as dimmed next
+    to the text buttons.)"""
     if is_on is True:
         return COLOR_ON
     if is_on is False:
         return COLOR_OFF
-    return COLOR_UNKNOWN
+    return TEXT_COLOR
 
 
 def _download(url: str, dest: str, label: str):

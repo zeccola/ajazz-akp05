@@ -1,0 +1,61 @@
+# Makes each button's icon follow what that button controls: an "on"
+# glyph while the entity is on, an "off" glyph otherwise (lightbulb-on /
+# lightbulb-off), whether it was switched from the panel, the HA app, or
+# anywhere else. No special add-on topics -- it sets each button's
+# "Button N Icon" text entity, so the icons render white like text and
+# the entities in Home Assistant always show the current glyph.
+#
+# Fill `icons` with the same entity -> button pairs your router
+# automation toggles. Pick glyph pairs at
+# https://pictogrammers.com/library/mdi/ -- most have a "-off" variant;
+# where one doesn't (ceiling-light), the "-outline" form reads as off.
+#
+# Triggers: a state change of any listed entity (`to: null` = the on/off
+# state itself, not brightness/colour attribute changes), plus a full
+# resync at Home Assistant start and whenever the add-on comes back
+# (its entities return from unavailable after a USB reconnect or an
+# add-on restart -- a change made while it was away is caught up then).
+alias: AKP05 button icons
+description: Top-row button icons follow the on/off state of what each button controls
+triggers:
+  - trigger: state
+    entity_id:
+      - light.bedroom_lights
+      - switch.tapo_p110m2
+      - fan.air_purifier
+      - light.desk_lights
+      - light.ceiling_lights
+    to: null
+  - trigger: homeassistant
+    event: start
+  - trigger: state
+    entity_id: switch.ajazz_akp05_display
+    from:
+      - unavailable
+      - unknown
+    not_to:
+      - unavailable
+      - unknown
+conditions: []
+variables:
+  icons:
+    light.bedroom_lights: {button: 1, on_icon: lightbulb-on, off_icon: lightbulb-off}
+    switch.tapo_p110m2: {button: 2, on_icon: fan, off_icon: fan-off}
+    fan.air_purifier: {button: 3, on_icon: air-purifier, off_icon: air-purifier-off}
+    light.desk_lights: {button: 4, on_icon: desk-lamp-on, off_icon: desk-lamp-off}
+    light.ceiling_lights: {button: 5, on_icon: ceiling-light, off_icon: ceiling-light-outline}
+actions:
+  - repeat:
+      for_each: >-
+        {{ [trigger.entity_id] if trigger.platform == 'state' and trigger.entity_id in icons
+           else icons.keys() | list }}
+      sequence:
+        - action: text.set_value
+          target:
+            entity_id: "text.ajazz_akp05_button_{{ icons[repeat.item].button }}_icon"
+          data:
+            value: >-
+              {{ icons[repeat.item].on_icon if is_state(repeat.item, 'on')
+                 else icons[repeat.item].off_icon }}
+mode: queued
+max: 10

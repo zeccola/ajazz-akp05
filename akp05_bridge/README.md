@@ -337,8 +337,11 @@ automatically once an MQTT broker add-on is running, no setup needed.
   & Services → MQTT → Ajazz AKP05, or just search for it). Click it,
   type any [Material Design Icons](https://pictogrammers.com/library/mdi/)
   name (e.g. `floor-lamp-outline`), hit enter — it renders and uploads
-  immediately, gray (no on/off state tracked this way). Clear a button
-  by setting its text to empty. A name that doesn't exist just won't
+  immediately, in the same white as text values (grey before 0.17.1).
+  To make a button follow a light or switch, have an automation set the
+  Icon entity to an on or off glyph (`lightbulb-on` / `lightbulb-off`)
+  as the entity changes — see `state_icon_automation_example.yaml`.
+  Clear a button by setting its text to empty. A name that doesn't exist just won't
   take — check the add-on's **Log** tab if a button doesn't update,
   that's the only place an invalid name gets reported.
 - **Showing a live value on a button — "text monitor"** — each button
