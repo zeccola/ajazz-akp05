@@ -180,11 +180,15 @@ automatically once an MQTT broker add-on is running, no setup needed.
      `usb 1-4: USB disconnect` (a GenesysLogic USB2.1 Hub) followed
      immediately by `usb 1-4.4: USB disconnect` (the AKP05 hanging off
      it), then both re-enumerating a few seconds later, with no kernel
-     error of any kind. A clean hub disconnect/re-enumerate like that is
-     a power or cabling problem at the hub. Plugging the AKP05 straight
-     into the host is the test; a powered hub or a different cable is
-     the fix. Nothing in this add-on can prevent it -- it can only
-     recover, which it does.
+     error of any kind. That GenesysLogic hub turned out to be *inside*
+     the AKP05: with the AKP05 plugged straight into the host it still
+     shows up (as `usb 1-1`, the AKP05 on its port 4, nothing else on
+     it). So a `usb 1-x` + `usb 1-x.4` pair is the whole AKP05 dropping
+     off the bus, which is also exactly what a physical unplug/replug
+     looks like -- check whether one lines up with someone replugging it
+     before blaming power. A spontaneous one is the cable or the host
+     port; try another of each. Nothing in this add-on can prevent it --
+     it can only recover, which it does.
    - **After one of those disconnects, writes are accepted but nothing
      ever appears, and only a reboot fixes it** — fixed in 0.15.0. The
      AKP05 publishes two HID interfaces under one VID:PID: the vendor
@@ -198,6 +202,29 @@ automatically once an MQTT broker add-on is running, no setup needed.
      unfixable by an add-on restart because only a reboot or replug
      resettles the numbering. The lookup now selects on `HID_PHYS`
      ending in `/input0`.
+   - **The panel freezes on its last image a few minutes after every
+     start or replug — buttons still work, the log shows every upload
+     succeeding, an add-on restart changes nothing, and only unplugging
+     the AKP05 brings it back (for another few minutes)** — fixed in
+     0.15.1, and most likely the real cause behind the "stops updating"
+     entries around this one. Linux's hidraw reads the first byte of
+     every write as a HID report ID and strips it when it's `0x00`. The
+     add-on wrote each packet *without* its leading `0x00`, which only
+     worked while the packet's own first byte was non-zero: true for
+     every `CRT` command, but an image continues in 1024-byte chunks that
+     start wherever the JPEG data happens to be, and the dark text/icon
+     renders put a `0x00` at offset 1024 or 2048 on a few percent of
+     uploads (34 of the 720 `h:mm` clock faces, 34 of 901 `NNNppm`
+     values) -- at a few updates a minute, every several minutes. The
+     kernel ate that byte, the device got a 1023-byte chunk, and
+     that one shifted upload wedged the panel's display. Confirmed by
+     re-rendering the logged uploads byte-for-byte (every logged size
+     matched): in both freezes caught on 2026-12-08 the last frame shown
+     was the one before the first upload with a zero at a chunk boundary
+     (`932ppm`, then `605ppm`), and every upload before it was clean.
+     Writes now keep the `0x00` report-ID byte, as mirajazz and hidapi
+     do. The Windows (pywinusb) scripts were never affected -- that API
+     always took the byte.
    - **The panel works for a few minutes after a restart, then stops
      updating** — partly addressed in 0.13.1, and worth reading the log
      before assuming it's the same thing. Real logs showed the device

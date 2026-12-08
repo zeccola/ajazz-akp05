@@ -96,9 +96,13 @@ always wants a leading report-ID byte even though this device has no real
 report IDs -- that's the buf[0] every command below leaves as 0x00). Linux
 (for running this inside a Home Assistant add-on container) talks to
 /dev/hidrawN directly:
-  - hidraw has no equivalent leading byte for a no-report-ID device, so
-    writes send buf[1:] (dropping that pad byte) and reads come back
-    without it too.
+  - Writes keep that same leading byte. hidraw's write() always reads
+    the first byte as the report ID, and for a report ID of 0x00 the
+    kernel (usbhid) strips it before the transfer -- so buf goes out
+    whole and the device receives exactly its 1024-byte report. Reads
+    come back without any leading byte. (Writes used to send buf[1:],
+    which only works while the payload's own first byte is non-zero:
+    see LinuxHidDevice.send_output_report for what that cost.)
   - That shifts KEY_IDX/STATE_IDX by one on Linux (9/10 instead of 10/11)
     -- this is inferred from the hidraw report-ID convention, not yet
     confirmed against real hardware. First thing to check once the device
@@ -289,9 +293,25 @@ class LinuxHidDevice:
             self._handler(list(data))
 
     def send_output_report(self, buf):
-        # buf[0] is the Windows-only pad/report-ID byte (see module
-        # docstring) -- hidraw wants the report itself, with no prefix.
-        os.write(self._fd, bytes(buf[1:]))
+        # buf[0] is the report ID (0x00: this device has no numbered
+        # reports) and must be written too. hidraw treats the first byte
+        # of every write as the report ID and the kernel strips it when
+        # it's 0x00, so the device gets exactly the 1024 bytes in buf[1:].
+        #
+        # This used to write buf[1:], which only looked equivalent: when
+        # the payload's OWN first byte was 0x00, the kernel stripped that
+        # instead and sent a 1023-byte report. Every CRT command starts
+        # with 'C', so commands were never hit -- but a JPEG continuation
+        # chunk starts wherever the image happens to be at offset
+        # 1024/2048, and the dark text/icon renders put a 0x00 there on a
+        # few percent of uploads (34 of the 720 clock faces, 34 of 901
+        # CO2 ppm values) -- at a few updates a minute, every several
+        # minutes. That one shifted upload wedged the
+        # panel's display for good: every later write accepted, nothing
+        # shown, buttons still working, an add-on restart no help, only a
+        # power cycle. It's the panel working "for a few minutes, then
+        # freezing". mirajazz and hidapi frame writes this way too.
+        os.write(self._fd, bytes(buf))
 
     def close(self):
         self._stop.set()
