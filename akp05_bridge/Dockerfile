@@ -6,6 +6,10 @@ WORKDIR /app
 # Otherwise Python block-buffers stdout when it isn't a TTY, and the
 # add-on's Log tab lags minutes behind (or never shows "Connected to
 # MQTT broker" at all) -- which made a working add-on look stuck.
+# Not enough on its own: the log still ran ~24 minutes (one 8KB buffer)
+# behind on the live add-on, so this ENV evidently never reaches the
+# process under the base image's init. The CMD's `-u` below is what
+# actually does it; this stays for anything else run in the container.
 ENV PYTHONUNBUFFERED=1
 
 COPY requirements.txt .
@@ -32,4 +36,4 @@ COPY run.py akp05_device.py akp05_icons.py config.yaml ./
 # breaks the build loudly instead of surfacing as that at runtime.
 RUN python3 -c "import akp05_icons; akp05_icons.prefetch_fonts()"
 
-CMD [ "python3", "/app/run.py" ]
+CMD [ "python3", "-u", "/app/run.py" ]

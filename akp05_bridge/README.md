@@ -280,7 +280,10 @@ automatically once an MQTT broker add-on is running, no setup needed.
      Bridge" from the dropdown, and **Load full logs** (or the download
      icon) to get the whole thing.
    - **The Log tab is empty or minutes behind** — fixed in 0.10.0
-     (Python was buffering its output inside the container).
+     (Python was buffering its output inside the container), but only
+     really in 0.15.2: the `PYTHONUNBUFFERED` that fix relied on never
+     reached the process, and the log still ran ~24 minutes (one 8KB
+     buffer) behind on a live unit. The add-on now runs `python3 -u`.
 3. In Home Assistant: **Settings → Devices & Services → MQTT** — an
    "Ajazz AKP05" device should appear (MQTT discovery is automatic, no
    "Add Integration" step needed) with 18 event
