@@ -1,0 +1,58 @@
+# Weather timeline on the touch strip: "Now" plus the next four hours,
+# one column each (icon, temperature, time, rain chance). The add-on
+# draws it; this automation just feeds it, every 10 minutes and at
+# startup, through akp05/cmd's set_strip_weather action.
+#
+# Point `entity` at any weather entity that offers an HOURLY forecast
+# (Settings -> Entities, filter "weather."). The Bureau of Meteorology
+# integration's "<place> Hourly" entity works, as does Met.no's
+# "Forecast Home". Labels are formatted here because Home Assistant knows
+# your time zone and the add-on's container may not.
+#
+# "night" picks the moon glyphs for sunny/partly-cloudy hours after dark
+# (some sources keep saying "sunny" at night), from sun.sun's sunrise and
+# sunset times. To stop the timeline, disable this automation and publish
+# {"action": "set_strip_weather", "slots": []} to akp05/cmd.
+alias: AKP05 weather strip
+description: Hourly weather timeline (now + next 4 hours) on the AKP05 touch strip
+triggers:
+  - trigger: homeassistant
+    event: start
+  - trigger: time_pattern
+    minutes: "/10"
+conditions: []
+variables:
+  entity: weather.forecast_home
+actions:
+  - action: weather.get_forecasts
+    target:
+      entity_id: "{{ entity }}"
+    data:
+      type: hourly
+    response_variable: fc
+  - action: mqtt.publish
+    data:
+      topic: akp05/cmd
+      payload: >-
+        {% set hours = fc[entity].forecast %}
+        {% set cur = now().strftime('%Y-%m-%dT%H') %}
+        {% set rise = as_local(as_datetime(state_attr('sun.sun', 'next_rising'))) %}
+        {% set dusk = as_local(as_datetime(state_attr('sun.sun', 'next_setting'))) %}
+        {% set rise_m = rise.hour * 60 + rise.minute %}
+        {% set set_m = dusk.hour * 60 + dusk.minute %}
+        {% set ns = namespace(now_precip=0, slots=[]) %}
+        {% for f in hours if f.datetime[:13] == cur %}{% set ns.now_precip = f.precipitation_probability | int(0) %}{% endfor %}
+        {% set ns.slots = [{'label': 'Now', 'condition': states(entity),
+             'temp': state_attr(entity, 'temperature'), 'precip': ns.now_precip,
+             'night': is_state('sun.sun', 'below_horizon')}] %}
+        {% for f in (hours | selectattr('datetime', 'gt', cur ~ ':59') | list)[:4] %}
+          {% set h = f.datetime[11:13] | int %}
+          {% set mid = h * 60 + 30 %}
+          {% set ns.slots = ns.slots + [{'label': ((h % 12) or 12) ~ ('am' if h < 12 else 'pm'),
+               'condition': f.condition, 'temp': f.temperature,
+               'precip': f.precipitation_probability | int(0),
+               'night': mid < rise_m or mid >= set_m}] %}
+        {% endfor %}
+        {{ {'action': 'set_strip_weather', 'slots': ns.slots} | to_json }}
+mode: single
+max_exceeded: silent

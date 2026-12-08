@@ -131,7 +131,8 @@ What it subscribes to:
     entity: raw images (there's no MQTT entity type for uploading a
     file from the UI, so this stays automation/script-only), strip
     images, clearing, display_off/display_on, set_text, set_strip_text,
-    experimental_sleep. See the add-on's README for the payload shapes;
+    set_strip_weather (the strip's weather timeline, fed by an automation
+    -- see weather_strip_automation_example.yaml), experimental_sleep. See the add-on's README for the payload shapes;
     call these from automations with the mqtt.publish service.
 
 akp05/cmd's display_off/display_on (and the Display switch, which is the
@@ -227,7 +228,7 @@ from akp05_device import (
     send_commands,
     upload_image,
 )
-from akp05_icons import build_icon, build_text
+from akp05_icons import build_icon, build_text, build_weather_strip
 
 OPTIONS_PATH = "/data/options.json"
 CONFIG_PATH = "/app/config.yaml"
@@ -345,6 +346,7 @@ BAR_ICONS_PATH = "/data/bar_icons.json"
 BAR_TEXTS_PATH = "/data/bar_texts.json"
 STRIP_TEXT_PATH = "/data/strip_text.json"
 STRIP_URL_PATH = "/data/strip_url.json"
+STRIP_WEATHER_PATH = "/data/strip_weather.json"
 # The Display switch's state, so Off survives an add-on restart or update
 # instead of the panel lighting back up at the next start.
 DISPLAY_PATH = "/data/display_on.json"
@@ -716,6 +718,9 @@ class Bridge:
         # any one forgets the others. The poller thread runs for the
         # process's whole life and just idles while strip_url is empty.
         self.strip_url: str = _load_json(STRIP_URL_PATH, "")
+        # ...or the weather timeline (set_strip_weather): the last slots
+        # pushed, so a reconnect/restart/display_on can redraw it.
+        self.strip_weather: list = _load_json(STRIP_WEATHER_PATH, [])
         self._strip_url_wake = threading.Event()
         threading.Thread(target=self._strip_url_loop, daemon=True).start()
         # Every incoming command runs here rather than on paho's network
@@ -909,6 +914,11 @@ class Bridge:
         if self.strip_url:
             # Just nudge the poller -- it does the fetch/paint itself.
             self._strip_url_wake.set()
+        if self.strip_weather:
+            try:
+                self.set_strip_weather(self.strip_weather)
+            except Exception as exc:  # noqa: BLE001
+                print(f"Couldn't restore the weather strip: {exc}")
 
     def _out_len(self) -> int:
         return self.device.hid_caps.output_report_byte_length
@@ -1065,6 +1075,7 @@ class Bridge:
         # Either way this takes the strip over -- even an empty set means
         # "blank it", which URL mode would repaint over seconds later.
         self.forget_strip_url()
+        self.forget_strip_weather()
         save_strip_canvas(img)
         self.set_strip(encode_image(img, STRIP_IMAGE_SIZE))
         self.strip_text = text
@@ -1100,7 +1111,66 @@ class Bridge:
         _save_json(STRIP_URL_PATH, url)
         if url:
             self.forget_strip_text()
+            self.forget_strip_weather()
             self._strip_url_wake.set()
+
+    def set_strip_weather(self, slots: list):
+        """The weather timeline across the whole strip -- "Now" plus the
+        next few hours, one column each (akp05_icons.build_weather_strip).
+        Pushed by a Home Assistant automation via akp05/cmd's
+        set_strip_weather action, already formatted (labels like "3pm"),
+        since HA knows the local time zone and this container may not.
+
+        Same one-mode-at-a-time rule as strip text/URL: takes the strip
+        over, is remembered across reconnects/restarts, and is forgotten
+        when anything else is written to the strip. An empty list clears
+        the strip and leaves weather mode. An identical repeat is skipped:
+        a full strip upload is ~20 packets."""
+        if not slots:
+            self.forget_strip_weather()
+            img = Image.new("RGB", STRIP_IMAGE_SIZE, (0, 0, 0))
+            save_strip_canvas(img)
+            self.set_strip(encode_image(img, STRIP_IMAGE_SIZE))
+            return
+        signature = ("weather", json.dumps(slots, sort_keys=True))
+        if self._on_screen.get("strip") == signature:
+            return
+        img = build_weather_strip(slots)  # raises on a malformed payload, before anything changes
+        self.forget_strip_text()
+        self.forget_strip_url()
+        self._forget_bars()
+        save_strip_canvas(img)
+        self.set_strip(encode_image(img, STRIP_IMAGE_SIZE))
+        self._on_screen["strip"] = signature
+        self.strip_weather = slots
+        _save_json(STRIP_WEATHER_PATH, slots)
+
+    def forget_strip_weather(self):
+        """Same idea as forget_strip_text/forget_strip_url for weather
+        mode: whatever was written to the strip last is the one thing
+        remembered and restored."""
+        self._on_screen.pop("strip", None)
+        if self.strip_weather:
+            self.strip_weather = []
+            _save_json(STRIP_WEATHER_PATH, [])
+
+    def _forget_bars(self):
+        """The weather timeline covers all four Bar splits, so it forgets
+        them too. Otherwise a restore -- which paints remembered bars
+        first, and a bar write forgets every whole-strip mode -- would
+        put the old bars back and drop the weather."""
+        for bar in list(self.bar_icons):
+            self.client.publish(_bar_icon_state_topic(bar), "", retain=True)
+        for bar in list(self.bar_texts):
+            self.client.publish(_bar_text_state_topic(bar), "", retain=True)
+        if self.bar_icons:
+            self.bar_icons = {}
+            _save_json(BAR_ICONS_PATH, {})
+        if self.bar_texts:
+            self.bar_texts = {}
+            _save_json(BAR_TEXTS_PATH, {})
+        for key in [k for k in self._on_screen if k.startswith("bar_")]:
+            del self._on_screen[key]
 
     def _strip_url_loop(self):
         while True:
@@ -1175,6 +1245,7 @@ class Bridge:
         self._on_screen[f"bar_{bar}"] = ("icon", icon, state)
         self.forget_strip_text()
         self.forget_strip_url()
+        self.forget_strip_weather()
         self.bar_icons[bar] = icon
         _save_json(BAR_ICONS_PATH, self.bar_icons)
         if self.bar_texts.pop(bar, None) is not None:
@@ -1188,6 +1259,7 @@ class Bridge:
         self._on_screen[f"bar_{bar}"] = ("text", text, None)
         self.forget_strip_text()
         self.forget_strip_url()
+        self.forget_strip_weather()
         self.bar_texts[bar] = text
         _save_json(BAR_TEXTS_PATH, self.bar_texts)
         if self.bar_icons.pop(bar, None) is not None:
@@ -1198,6 +1270,7 @@ class Bridge:
         self.set_strip_chunk(bar + 10, Image.new("RGB", STRIP_BAR_SIZE, (0, 0, 0)))
         self.forget_strip_text()
         self.forget_strip_url()
+        self.forget_strip_weather()
         if self.bar_icons.pop(bar, None) is not None:
             _save_json(BAR_ICONS_PATH, self.bar_icons)
         if self.bar_texts.pop(bar, None) is not None:
@@ -1271,6 +1344,7 @@ def _handle_cmd(bridge: Bridge, payload: dict):
         bridge.set_strip(encode_image(img, STRIP_IMAGE_SIZE))
         bridge.forget_strip_text()
         bridge.forget_strip_url()
+        bridge.forget_strip_weather()
     elif action == "set_strip_chunk":
         chunk = int(payload["chunk"])
         size = (STRIP_CHUNK_WIDTH, STRIP_IMAGE_SIZE[1])
@@ -1281,9 +1355,12 @@ def _handle_cmd(bridge: Bridge, payload: dict):
         bridge.set_strip_chunk(chunk, patch)
         bridge.forget_strip_text()
         bridge.forget_strip_url()
+        bridge.forget_strip_weather()
     elif action == "set_strip_text":
         bridge.set_strip_text(payload["text"])
         bridge.client.publish(STRIP_TEXT_STATE_TOPIC, payload["text"], retain=True)
+    elif action == "set_strip_weather":
+        bridge.set_strip_weather(payload["slots"])
     elif action == "set_strip_url":
         bridge.set_strip_url(payload["url"])
         bridge.client.publish(STRIP_URL_STATE_TOPIC, payload["url"], retain=True)

@@ -14,6 +14,12 @@ On first use, downloads and caches these next to this file in
     (~1.3MB + ~2MB).
   - Roboto.ttf: static Regular (~170KB), from the same jsdelivr CDN as
     the MDI font above -- see ROBOTO_URL for why both live on one host.
+  - Roboto-Medium.ttf: static Medium (~170KB), same host -- the weather
+    strip's temperatures, which need the heavier stroke to read at a
+    distance on the panel.
+
+build_weather_strip() draws the touch strip's weather timeline (now + the
+next few hours) from these same fonts.
 
 Needs internet access on first use per font; after that, everything is
 read from the local cache and no network call is needed to render. The
@@ -28,7 +34,7 @@ import os
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
-from akp05_device import BUTTON_IMAGE_SIZE
+from akp05_device import BUTTON_IMAGE_SIZE, STRIP_IMAGE_SIZE
 
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".mdi_cache")
 FONT_PATH = os.path.join(CACHE_DIR, "materialdesignicons-webfont.ttf")
@@ -48,6 +54,9 @@ META_URL = "https://cdn.jsdelivr.net/npm/@mdi/svg@latest/meta.json"
 # that can behave differently on a given Pillow/FreeType build.
 ROBOTO_URL = "https://cdn.jsdelivr.net/npm/@expo-google-fonts/roboto@latest/Roboto_400Regular.ttf"
 ROBOTO_PATH = os.path.join(CACHE_DIR, "Roboto.ttf")
+# Same package and host as Regular above, one weight heavier.
+ROBOTO_MEDIUM_URL = "https://cdn.jsdelivr.net/npm/@expo-google-fonts/roboto@latest/Roboto_500Medium.ttf"
+ROBOTO_MEDIUM_PATH = os.path.join(CACHE_DIR, "Roboto-Medium.ttf")
 
 COLOR_ON = (40, 200, 60)
 COLOR_OFF = (200, 40, 40)
@@ -56,6 +65,7 @@ TEXT_COLOR = (230, 230, 230)
 
 _font_cache: dict[int, ImageFont.FreeTypeFont] = {}
 _roboto_cache: dict[int, ImageFont.FreeTypeFont] = {}
+_roboto_medium_cache: dict[int, ImageFont.FreeTypeFont] = {}
 _codepoint_by_name: dict[str, str] | None = None
 
 
@@ -148,12 +158,25 @@ def prefetch_fonts():
     image build loudly instead."""
     _ensure_cached()
     _ensure_roboto_cached()
+    _ensure_roboto_medium_cached()
+
+
+def _ensure_roboto_medium_cached():
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    if not os.path.exists(ROBOTO_MEDIUM_PATH):
+        _download(ROBOTO_MEDIUM_URL, ROBOTO_MEDIUM_PATH, "Roboto Medium font, ~170KB")
 
 
 def _roboto_font(size: int) -> ImageFont.FreeTypeFont:
     if size not in _roboto_cache:
         _roboto_cache[size] = _load_font(ROBOTO_PATH, size, _ensure_roboto_cached)
     return _roboto_cache[size]
+
+
+def _roboto_medium_font(size: int) -> ImageFont.FreeTypeFont:
+    if size not in _roboto_medium_cache:
+        _roboto_medium_cache[size] = _load_font(ROBOTO_MEDIUM_PATH, size, _ensure_roboto_medium_cached)
+    return _roboto_medium_cache[size]
 
 
 def resolve_icon_name(name: str) -> str:
@@ -229,3 +252,146 @@ def build_text(text: str, size=BUTTON_IMAGE_SIZE, color=TEXT_COLOR) -> Image.Ima
     draw.text((x, y), text, font=font, fill=color)
 
     return img
+
+
+# --- Touch-strip weather timeline ---------------------------------------
+
+# Home Assistant weather condition -> (MDI icon, colour), covering HA's
+# full condition list. Anything unrecognised falls back to a plain cloud.
+WEATHER_CONDITIONS = {
+    "sunny": ("weather-sunny", (253, 184, 19)),
+    "clear-night": ("weather-night", (176, 190, 255)),
+    "partlycloudy": ("weather-partly-cloudy", (242, 201, 76)),
+    "cloudy": ("weather-cloudy", (176, 190, 197)),
+    "fog": ("weather-fog", (144, 164, 174)),
+    "rainy": ("weather-rainy", (79, 195, 247)),
+    "pouring": ("weather-pouring", (41, 182, 246)),
+    "lightning": ("weather-lightning", (255, 213, 79)),
+    "lightning-rainy": ("weather-lightning-rainy", (255, 213, 79)),
+    "snowy": ("weather-snowy", (225, 245, 254)),
+    "snowy-rainy": ("weather-snowy-rainy", (179, 229, 252)),
+    "hail": ("weather-hail", (179, 229, 252)),
+    "windy": ("weather-windy", (165, 214, 167)),
+    "windy-variant": ("weather-windy-variant", (165, 214, 167)),
+    "exceptional": ("alert-circle-outline", (255, 112, 67)),
+}
+WEATHER_FALLBACK = ("weather-cloudy", (176, 190, 197))
+# Day conditions that have a night glyph, used when a slot says night=true.
+# Needed because some sources keep reporting the day condition after dark
+# (the BoM's current condition is the daily one, so "sunny" at 11pm).
+WEATHER_NIGHT = {
+    "sunny": ("weather-night", (176, 190, 255)),
+    "partlycloudy": ("weather-night-partly-cloudy", (176, 190, 255)),
+}
+
+_STRIP_BG = (8, 8, 8)  # same near-black as every button
+_NOW_CARD = (27, 29, 34)
+_DIVIDER = (32, 34, 39)
+_MUTED = (138, 145, 155)
+_BRIGHT = (244, 245, 247)
+_RAIN = (79, 195, 247)
+# Drawn at 3x and downsampled: PIL doesn't anti-alias rounded rectangles,
+# and the glyph edges come out cleaner on the panel too.
+_SUPERSAMPLE = 3
+# Rain chance below this is noise in most feeds (BoM reports 5% all night).
+_RAIN_MIN_PERCENT = 10
+
+
+def _ink(draw, text, font):
+    """(width, height, x-offset, y-offset) of the text's actual ink, so
+    glyphs line up by what's drawn rather than by font metrics."""
+    b = draw.textbbox((0, 0), text, font=font)
+    return b[2] - b[0], b[3] - b[1], b[0], b[1]
+
+
+def _weather_icon(slot: dict):
+    condition = str(slot.get("condition", ""))
+    if slot.get("night") and condition in WEATHER_NIGHT:
+        return WEATHER_NIGHT[condition]
+    return WEATHER_CONDITIONS.get(condition, WEATHER_FALLBACK)
+
+
+def _temp_text(value) -> str:
+    try:
+        return f"{round(float(value))}°"
+    except (TypeError, ValueError):
+        return "--°"  # one missing hour shouldn't blank the whole strip
+
+
+def _rain_percent(value) -> int:
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def build_weather_strip(slots: list) -> Image.Image:
+    """The touch strip's weather timeline: one column per slot, typically
+    "Now" plus the next four hours. Each column is a coloured condition
+    icon next to the temperature, with the time (and rain chance, when
+    it's at least _RAIN_MIN_PERCENT) underneath; the first column sits on
+    a raised card so "now" reads at a glance.
+
+    slots: 1-8 dicts, already formatted by the caller (the Home Assistant
+    automation knows the local time zone; this doesn't need to):
+        {"label": "3pm", "condition": "rainy", "temp": 17.4,
+         "precip": 40, "night": false}
+    condition is a Home Assistant weather condition; precip (rain chance,
+    percent) and night are optional. Laid out for the 800x112 strip."""
+    if not isinstance(slots, list) or not 1 <= len(slots) <= 8:
+        raise ValueError("weather slots must be a list of 1-8 entries")
+    codepoints = _codepoint_map()
+    ss = _SUPERSAMPLE
+    width, height = STRIP_IMAGE_SIZE[0] * ss, STRIP_IMAGE_SIZE[1] * ss
+    img = Image.new("RGB", (width, height), _STRIP_BG)
+    draw = ImageDraw.Draw(img)
+
+    icon_font, temp_font = _font(46 * ss), _roboto_medium_font(34 * ss)
+    drop_font, rain_font = _font(13 * ss), _roboto_medium_font(13 * ss)
+    drop = chr(int(codepoints["water"], 16))
+    col = width / len(slots)
+
+    for i, slot in enumerate(slots):
+        x0, is_now = col * i, i == 0
+        if is_now:
+            m = 6 * ss
+            draw.rounded_rectangle((x0 + m, m, x0 + col - m, height - m), radius=16 * ss, fill=_NOW_CARD)
+        elif i > 1:  # no divider against the card -- its edge already is one
+            draw.line((x0, 30 * ss, x0, height - 30 * ss), fill=_DIVIDER, width=ss)
+
+        name, colour = _weather_icon(slot)
+        glyph = chr(int(codepoints[name], 16))
+        gw, gh, gx, gy = _ink(draw, glyph, icon_font)
+
+        temp = _temp_text(slot.get("temp"))
+        tw, th, tx, ty = _ink(draw, temp, temp_font)
+
+        label = str(slot.get("label", ""))
+        label_font = (_roboto_medium_font if is_now else _roboto_font)(15 * ss)
+        lw, lh, lx, ly = _ink(draw, label or " ", label_font)
+
+        rain = _rain_percent(slot.get("precip"))
+        show_rain = rain >= _RAIN_MIN_PERCENT
+        pct = f"{rain}%"
+        dw, dh, dx, dy = _ink(draw, drop, drop_font)
+        pw, ph, px, py = _ink(draw, pct, rain_font)
+        sub_w = lw + ((8 * ss + dw + 2 * ss + pw) if show_rain else 0)
+
+        # Icon + text block, centred in the column as one unit.
+        gap = 14 * ss
+        left = x0 + (col - (gw + gap + max(tw, sub_w))) / 2
+        draw.text((left - gx, (height - gh) / 2 - gy), glyph, font=icon_font, fill=colour)
+
+        # Temperature over the time line, vertically centred together.
+        right = left + gw + gap
+        line_gap = 9 * ss
+        top = (height - (th + line_gap + lh)) / 2
+        draw.text((right - tx, top - ty), temp, font=temp_font, fill=_BRIGHT)
+        sub_top = top + th + line_gap
+        draw.text((right - lx, sub_top - ly), label, font=label_font, fill=_BRIGHT if is_now else _MUTED)
+        if show_rain:
+            rx, mid = right + lw + 8 * ss, sub_top + lh / 2
+            draw.text((rx - dx, mid - dh / 2 - dy), drop, font=drop_font, fill=_RAIN)
+            draw.text((rx + dw + 2 * ss - px, mid - ph / 2 - py), pct, font=rain_font, fill=_RAIN)
+
+    return img.resize(STRIP_IMAGE_SIZE, Image.LANCZOS)

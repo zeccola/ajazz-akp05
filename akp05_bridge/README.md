@@ -369,6 +369,19 @@ automatically once an MQTT broker add-on is running, no setup needed.
   strip: type into it in the UI, or drive it from an automation with
   `text.set_value` on `text.ajazz_akp05_strip_text`. Auto-shrinks to
   fit the width; empty clears the strip to black.
+- **A weather timeline on the touch strip** (since 0.17.0) — "Now" plus
+  the next four hours across the strip, one column each: a coloured
+  condition icon (night variants after dark), the temperature, and the
+  time with the rain chance when it's 10% or more; "Now" sits on a
+  raised card. Rendered by the add-on itself (MDI + Roboto, no Puppet
+  needed) from slots an automation pushes with the `set_strip_weather`
+  action below — copy `weather_strip_automation_example.yaml` from the
+  repo root and point it at any weather entity with an hourly forecast.
+  The automation formats the time labels (Home Assistant knows your time
+  zone), the add-on just draws them. It's a strip mode like Strip Text
+  and Strip URL: remembered across restarts, redrawn when the Display
+  switch comes back on, and replaced by anything else written to the
+  strip (including the Bar entities).
 - **A live dashboard card on the touch strip** — design it graphically,
   no image editing: install [balloob's Puppet add-on](https://github.com/balloob/home-assistant-addons)
   (add that repo under Add-on store → ⋮ → Repositories, give Puppet a
@@ -439,6 +452,14 @@ automatically once an MQTT broker add-on is running, no setup needed.
   # point the strip at an image URL (same code path as the Strip URL
   # entity -- re-fetched every strip_refresh_seconds until unset)
   {"action": "set_strip_url", "url": "http://homeassistant.local:10000/strip/0?viewport=800x112"}
+
+  # weather timeline across the whole strip: 1-8 columns, left to right.
+  # condition is a Home Assistant weather condition; precip (rain chance,
+  # %) and night are optional. An identical repeat is skipped; an empty
+  # list clears the strip and leaves weather mode.
+  {"action": "set_strip_weather", "slots": [
+    {"label": "Now", "condition": "sunny", "temp": 16.4, "precip": 0, "night": false},
+    {"label": "4pm", "condition": "rainy", "temp": 18, "precip": 40, "night": false}]}
 
   # EXPERIMENTAL, unconfirmed on real hardware -- a "HAN" command found
   # in mirajazz's source, distinct from LIG, used by its own sleep()/
