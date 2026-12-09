@@ -1,0 +1,122 @@
+# Shows what a knob is changing on the touch-strip split right above it:
+# turn knob 1 and split 1 shows "Bedroom", the new brightness and a fill
+# bar for a few seconds, then goes back to whatever it showed before
+# (weather, bar text, blank -- the add-on puts it back by itself). Knob 3
+# does the same for the lights' colour, with the bar in the new hue.
+#
+# Needs add-on 0.19.0 or later (the show_bar_gauge action on akp05/cmd).
+#
+# This handles the knob TURNS for knobs 1 and 3. If your router
+# automation also handles them (encoder_1_cw / _ccw, encoder_3_cw /
+# _ccw), delete those branches from it, or every click steps twice.
+# Knob presses can stay in the router.
+#
+# The automation works out the new value itself and sends it two ways:
+# to the light, and to the strip. That's what lets the strip show the
+# value straight away instead of waiting for the light to report back.
+#
+# show_bar_gauge payload (everything but bar and value is optional):
+#   bar      1-4, left to right -- the split above knob 1-4
+#   value    the number the fill bar shows
+#   min/max  the range of value (default 0-100)
+#   label    small text next to the icon, e.g. "Bedroom"
+#   icon     MDI name, e.g. "lightbulb"
+#   text     the big text; defaults to value as a % of min-max
+#   color    fill colour: "#rrggbb", [r, g, b], or "hue" (value is a
+#            hue angle and the bar takes that colour); default white
+#   seconds  how long it stays up after the last turn (default 3)
+# A quick spin only draws the newest value; another turn while it's up
+# keeps it up.
+alias: AKP05 knobs
+description: Knob 1 dims the bedroom lights and knob 3 turns their colour, each showing the new value on the strip above it
+triggers:
+  - trigger: event.received
+    target:
+      entity_id:
+        - event.ajazz_akp05_encoder_1
+    options:
+      event_type:
+        - cw
+    id: brightness_up
+  - trigger: event.received
+    target:
+      entity_id:
+        - event.ajazz_akp05_encoder_1
+    options:
+      event_type:
+        - ccw
+    id: brightness_down
+  - trigger: event.received
+    target:
+      entity_id:
+        - event.ajazz_akp05_encoder_3
+    options:
+      event_type:
+        - cw
+    id: hue_up
+  - trigger: event.received
+    target:
+      entity_id:
+        - event.ajazz_akp05_encoder_3
+    options:
+      event_type:
+        - ccw
+    id: hue_down
+conditions: []
+variables:
+  light: light.bedroom_lights
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id:
+              - brightness_up
+              - brightness_down
+        sequence:
+          - variables:
+              # Current brightness in %, 0 while off, then one 20% step
+              # up or down, kept within 0-100 (0 turns the light off).
+              level: >-
+                {% set now_pct = ((state_attr(light, 'brightness') or 0) / 255 * 100) | round(0)
+                   if is_state(light, 'on') else 0 %}
+                {% set step = 20 if trigger.id == 'brightness_up' else -20 %}
+                {{ [[now_pct + step, 0] | max, 100] | min | int }}
+          # Strip first, so it updates while the light is still changing.
+          - action: mqtt.publish
+            data:
+              topic: akp05/cmd
+              payload: >-
+                {{ {'action': 'show_bar_gauge', 'bar': 1, 'icon': 'lightbulb',
+                    'label': 'Bedroom', 'value': level} | to_json }}
+          - action: light.turn_on
+            target:
+              entity_id: "{{ light }}"
+            data:
+              brightness_pct: "{{ level }}"
+              transition: 0.1
+      - conditions:
+          - condition: trigger
+            id:
+              - hue_up
+              - hue_down
+        sequence:
+          - variables:
+              hs: "{{ state_attr(light, 'hs_color') or [0, 100] }}"
+              hue: >-
+                {% set step = 20 if trigger.id == 'hue_up' else -20 %}
+                {{ ((hs[0] | float(0)) + step) % 360 }}
+          - action: mqtt.publish
+            data:
+              topic: akp05/cmd
+              payload: >-
+                {{ {'action': 'show_bar_gauge', 'bar': 3, 'icon': 'palette',
+                    'label': 'Colour', 'value': hue, 'max': 360,
+                    'text': (hue | round(0) | int) ~ '°', 'color': 'hue'} | to_json }}
+          - action: light.turn_on
+            target:
+              entity_id: "{{ light }}"
+            data:
+              hs_color: "{{ [hue, hs[1]] }}"
+              transition: 0.1
+mode: queued
+max: 25

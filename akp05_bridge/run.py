@@ -132,8 +132,11 @@ What it subscribes to:
     file from the UI, so this stays automation/script-only), strip
     images, clearing, display_off/display_on, set_text, set_strip_text,
     set_strip_weather (the strip's weather timeline, fed by an automation
-    -- see weather_strip_automation_example.yaml), experimental_sleep. See the add-on's README for the payload shapes;
-    call these from automations with the mqtt.publish service.
+    -- see weather_strip_automation_example.yaml), show_bar_gauge (a few
+    seconds of "what this knob just changed" on the split above it -- see
+    encoder_gauge_automation_example.yaml), experimental_sleep. See the
+    add-on's README for the payload shapes; call these from automations
+    with the mqtt.publish service.
 
 akp05/cmd's display_off/display_on (and the Display switch, which is the
 same code path) actually black the screen: brightness alone doesn't --
@@ -228,7 +231,7 @@ from akp05_device import (
     send_commands,
     upload_image,
 )
-from akp05_icons import build_icon, build_text, build_weather_strip
+from akp05_icons import build_bar_gauge, build_icon, build_text, build_weather_strip
 
 OPTIONS_PATH = "/data/options.json"
 CONFIG_PATH = "/app/config.yaml"
@@ -304,6 +307,12 @@ TEXT_SET_TOPICS = {_text_set_topic(button): button for button in range(1, 11)}
 
 STRIP_BAR_COUNT = 4  # the four 200px-wide splits of the 800x112 strip
 STRIP_BAR_SIZE = (STRIP_CHUNK_WIDTH, STRIP_IMAGE_SIZE[1])
+
+# show_bar_gauge: how long the card stays up after the last turn of the
+# knob, unless the command says otherwise, and the range it may say.
+GAUGE_DEFAULT_SECONDS = 3
+GAUGE_MIN_SECONDS = 0.5
+GAUGE_MAX_SECONDS = 60
 
 
 def _bar_icon_set_topic(bar: int) -> str:
@@ -721,6 +730,18 @@ class Bridge:
         # ...or the weather timeline (set_strip_weather): the last slots
         # pushed, so a reconnect/restart/display_on can redraw it.
         self.strip_weather: list = _load_json(STRIP_WEATHER_PATH, [])
+        # Knob gauges (show_bar_gauge): bar -> (card image, monotonic
+        # deadline), drawn over the strip by set_strip until the deadline
+        # and never written to the strip cache, so taking one down is
+        # just repainting the cache. Not persisted -- they're seconds
+        # long. Replaced wholesale rather than mutated, because the URL
+        # poller's thread reads it too. The rest is worker-thread only:
+        # the newest card per bar still waiting to be drawn, whether a
+        # job to draw them is queued, and each bar's take-down timer.
+        self._bar_overlays: dict[int, tuple[Image.Image, float]] = {}
+        self._gauge_pending: dict[int, tuple[Image.Image, float]] = {}
+        self._gauge_flush_scheduled = False
+        self._gauge_timers: dict[int, threading.Timer] = {}
         self._strip_url_wake = threading.Event()
         threading.Thread(target=self._strip_url_loop, daemon=True).start()
         # Every incoming command runs here rather than on paho's network
@@ -956,6 +977,7 @@ class Bridge:
         Stays off until display_on: uploads are skipped while
         display_on_state is False (see set_button_image/set_strip), and
         the state is persisted for reconnects and restarts."""
+        self._drop_bar_gauges()
         out_len = self._out_len()
         send_commands(self.device, [
             crt_command("LIG", [0x00, 0x00, 0], out_len),
@@ -1047,11 +1069,25 @@ class Bridge:
         if self.button_texts.pop(button, None) is not None:
             _save_json(TEXTS_PATH, self.button_texts)
 
-    def set_strip(self, jpeg_bytes: bytes):
+    def set_strip(self, img: Image.Image):
+        """Uploads the whole 800x112 strip. img is what the strip shows
+        as remembered (callers have already saved it to the strip cache);
+        any knob gauge that's still up is drawn over its split on the way
+        out, and only on the way out. The cache never holds a gauge, so
+        one can lapse back to exactly what was underneath it, and a strip
+        update landing while one is up (a URL refresh, a bar value) keeps
+        the gauge on top instead of knocking it off early."""
         if not self.display_on_state:
             # Same as set_button_image. Callers have already saved the
             # strip canvas / remembered text, so display_on redraws it.
             return
+        now = time.monotonic()
+        live = [(bar, card) for bar, (card, until) in self._bar_overlays.items() if until > now]
+        if live:
+            img = img.copy()
+            for bar, card in live:
+                img.paste(card, ((bar - 1) * STRIP_CHUNK_WIDTH, 0))
+        jpeg_bytes = encode_image(img, STRIP_IMAGE_SIZE)
         started = time.monotonic()
         upload_image(self.device, STRIP_WIRE_KEY, jpeg_bytes, brightness=self.brightness)
         print(f"Uploaded strip image ({len(jpeg_bytes)} bytes) in {(time.monotonic() - started) * 1000:.0f}ms")
@@ -1061,7 +1097,112 @@ class Bridge:
         canvas = load_strip_canvas()
         canvas.paste(patch_img, (x_offset, 0))
         save_strip_canvas(canvas)
-        self.set_strip(encode_image(canvas, STRIP_IMAGE_SIZE))
+        self.set_strip(canvas)
+
+    def show_bar_gauge(self, bar: int, payload: dict):
+        """Shows what a knob is adjusting on the strip split above it --
+        icon, label, value and a fill bar (akp05_icons.build_bar_gauge)
+        -- for a few seconds after the last turn, then puts back whatever
+        the split showed before. The Home Assistant automation that
+        handles the turn sends the new value along with it, the same
+        "Home Assistant decides, the add-on draws" split as the weather
+        strip: the add-on doesn't know what a knob is bound to.
+
+        payload: value (required), min/max (default 0-100), label, icon,
+        text (defaults to the value as a percentage of min-max), color
+        ("#rrggbb", [r, g, b] or "hue"), seconds (default 3).
+
+        Doesn't draw anything itself. It keeps only the newest card per
+        split and queues one job to draw them (_flush_bar_gauges). A
+        full strip upload takes ~0.75s and a quick spin sends a command
+        per click, so drawing each one would leave the strip seconds
+        behind the knob, working through values it's already past."""
+        if not 1 <= bar <= STRIP_BAR_COUNT:
+            raise ValueError(f"bar must be 1-{STRIP_BAR_COUNT}, got {bar}")
+        if "value" not in payload:
+            raise ValueError("show_bar_gauge needs a value")
+        if not self.display_on_state:
+            print("Display is off -- not showing the gauge")
+            return
+        seconds = float(payload.get("seconds") or GAUGE_DEFAULT_SECONDS)
+        seconds = max(GAUGE_MIN_SECONDS, min(GAUGE_MAX_SECONDS, seconds))
+        text = payload.get("text")
+        # Raises on a bad payload (unknown icon, max <= min, bad colour)
+        # before anything is queued.
+        card = build_bar_gauge(
+            payload["value"],
+            min_value=payload.get("min", 0),
+            max_value=payload.get("max", 100),
+            label=payload.get("label") or "",
+            icon=payload.get("icon") or None,
+            text=None if text is None or text == "" else str(text),
+            color=payload.get("color"),
+            size=STRIP_BAR_SIZE,
+        )
+        self._gauge_pending[bar] = (card, seconds)
+        if not self._gauge_flush_scheduled:
+            self._gauge_flush_scheduled = True
+            self.submit("bar gauge", self._flush_bar_gauges)
+
+    def _flush_bar_gauges(self):
+        """Draws the newest waiting card for each split. Queued behind
+        the gauge commands that asked for it, so every command that
+        arrives before it runs folds into this one upload."""
+        self._gauge_flush_scheduled = False
+        pending, self._gauge_pending = self._gauge_pending, {}
+        if not pending or not self.display_on_state or self.device is None:
+            return
+        # Up with no deadline for the upload itself...
+        self._bar_overlays = {**self._bar_overlays, **{bar: (card, float("inf")) for bar, (card, _) in pending.items()}}
+        try:
+            self.set_strip(load_strip_canvas())
+        finally:
+            # ...then timed from when the card is actually showing: the
+            # upload is a sizeable bite out of a 3-second gauge. In a
+            # finally so a failed upload can't leave one up for good.
+            shown = time.monotonic()
+            self._bar_overlays = {
+                **self._bar_overlays,
+                **{bar: (card, shown + seconds) for bar, (card, seconds) in pending.items()},
+            }
+            for bar, (_, seconds) in pending.items():
+                self._restart_gauge_timer(bar, seconds)
+
+    def _restart_gauge_timer(self, bar: int, seconds: float):
+        """(Re)arms the bar's take-down. Another turn before it fires
+        pushes it back, so the gauge stays up while the knob is moving.
+        The timer only queues a job: the repaint is a device write, and
+        those all happen on the worker thread."""
+        old = self._gauge_timers.pop(bar, None)
+        if old is not None:
+            old.cancel()
+        timer = threading.Timer(seconds, self.submit, args=("bar gauge timeout", self._expire_bar_gauges))
+        timer.daemon = True
+        self._gauge_timers[bar] = timer
+        timer.start()
+
+    def _expire_bar_gauges(self):
+        """Takes down every gauge whose time is up by repainting the
+        strip from its cache, i.e. exactly what was there before. A
+        timer that fired just before its bar was turned again finds that
+        bar's deadline pushed back and leaves it up."""
+        now = time.monotonic()
+        live = {bar: overlay for bar, overlay in self._bar_overlays.items() if overlay[1] > now}
+        if len(live) == len(self._bar_overlays):
+            return
+        self._bar_overlays = live
+        if self.device is None:
+            return  # mid-reconnect: its restore repaints from the cache anyway
+        self.set_strip(load_strip_canvas())
+
+    def _drop_bar_gauges(self):
+        """Display off wipes the strip, so any gauge goes with it; they
+        aren't remembered for display_on like everything else."""
+        for timer in self._gauge_timers.values():
+            timer.cancel()
+        self._gauge_timers = {}
+        self._gauge_pending = {}
+        self._bar_overlays = {}
 
     def set_strip_text(self, text: str):
         """Renders text across the whole strip (build_text at
@@ -1077,7 +1218,7 @@ class Bridge:
         self.forget_strip_url()
         self.forget_strip_weather()
         save_strip_canvas(img)
-        self.set_strip(encode_image(img, STRIP_IMAGE_SIZE))
+        self.set_strip(img)
         self.strip_text = text
         _save_json(STRIP_TEXT_PATH, text)
 
@@ -1130,7 +1271,7 @@ class Bridge:
             self.forget_strip_weather()
             img = Image.new("RGB", STRIP_IMAGE_SIZE, (0, 0, 0))
             save_strip_canvas(img)
-            self.set_strip(encode_image(img, STRIP_IMAGE_SIZE))
+            self.set_strip(img)
             return
         signature = ("weather", json.dumps(slots, sort_keys=True))
         if self._on_screen.get("strip") == signature:
@@ -1140,7 +1281,7 @@ class Bridge:
         self.forget_strip_url()
         self._forget_bars()
         save_strip_canvas(img)
-        self.set_strip(encode_image(img, STRIP_IMAGE_SIZE))
+        self.set_strip(img)
         self._on_screen["strip"] = signature
         self.strip_weather = slots
         _save_json(STRIP_WEATHER_PATH, slots)
@@ -1195,7 +1336,7 @@ class Bridge:
                 continue
             try:
                 save_strip_canvas(img)
-                self.set_strip(encode_image(img, STRIP_IMAGE_SIZE))
+                self.set_strip(img)
             except Exception as exc:  # noqa: BLE001 - e.g. device mid-reconnect
                 print(f"Strip URL paint failed: {exc}")
 
@@ -1341,7 +1482,7 @@ def _handle_cmd(bridge: Bridge, payload: dict):
         else:
             img = _decode_image(payload["image_b64"]).resize(STRIP_IMAGE_SIZE, Image.LANCZOS)
         save_strip_canvas(img)
-        bridge.set_strip(encode_image(img, STRIP_IMAGE_SIZE))
+        bridge.set_strip(img)
         bridge.forget_strip_text()
         bridge.forget_strip_url()
         bridge.forget_strip_weather()
@@ -1361,6 +1502,8 @@ def _handle_cmd(bridge: Bridge, payload: dict):
         bridge.client.publish(STRIP_TEXT_STATE_TOPIC, payload["text"], retain=True)
     elif action == "set_strip_weather":
         bridge.set_strip_weather(payload["slots"])
+    elif action == "show_bar_gauge":
+        bridge.show_bar_gauge(int(payload["bar"]), payload)
     elif action == "set_strip_url":
         bridge.set_strip_url(payload["url"])
         bridge.client.publish(STRIP_URL_STATE_TOPIC, payload["url"], retain=True)

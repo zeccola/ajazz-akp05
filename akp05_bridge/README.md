@@ -385,6 +385,21 @@ automatically once an MQTT broker add-on is running, no setup needed.
   and Strip URL: remembered across restarts, redrawn when the Display
   switch comes back on, and replaced by anything else written to the
   strip (including the Bar entities).
+- **What a knob is changing, on the strip above it** (since 0.19.0) —
+  turn a knob and the strip split right above it shows an icon, a label,
+  the new value in large type and a fill bar (e.g. "Bedroom 60%") for a
+  few seconds, then goes back to whatever that split showed before —
+  weather, a Bar value, a dashboard card, blank. It's drawn *over* the
+  strip rather than into it, so nothing underneath is forgotten, and
+  updates that land underneath meanwhile show once it's gone. Another
+  turn keeps it up; a quick spin only draws the newest value rather than
+  queueing every click (a full strip upload takes most of a second).
+  The add-on doesn't know what each knob controls, so the automation
+  that handles the turn sends the new value along with it, using the
+  `show_bar_gauge` action below — copy
+  `encoder_gauge_automation_example.yaml` from the repo root (brightness
+  on knob 1, colour on knob 3, with the bar drawn in the new hue).
+  Nothing is shown while the Display switch is off.
 - **A live dashboard card on the touch strip** — design it graphically,
   no image editing: install [balloob's Puppet add-on](https://github.com/balloob/home-assistant-addons)
   (add that repo under Add-on store → ⋮ → Repositories, give Puppet a
@@ -463,6 +478,16 @@ automatically once an MQTT broker add-on is running, no setup needed.
   {"action": "set_strip_weather", "slots": [
     {"label": "Now", "condition": "sunny", "temp": 16.4, "precip": 0, "night": false},
     {"label": "4pm", "condition": "rainy", "temp": 18, "precip": 40, "night": false}]}
+
+  # a few seconds of "what this knob just changed" on strip split 1-4 (the
+  # one above knob 1-4), then back to what it showed before. Only bar and
+  # value are required. min/max default to 0-100; text defaults to value
+  # as a % of that range; color is "#rrggbb", [r, g, b] or "hue" (value
+  # read as a hue angle, the bar drawn in that colour); seconds defaults
+  # to 3 and counts from the last turn.
+  {"action": "show_bar_gauge", "bar": 1, "value": 60, "label": "Bedroom", "icon": "lightbulb"}
+  {"action": "show_bar_gauge", "bar": 3, "value": 240, "max": 360, "text": "240°",
+   "label": "Colour", "icon": "palette", "color": "hue", "seconds": 3}
 
   # EXPERIMENTAL, unconfirmed on real hardware -- a "HAN" command found
   # in mirajazz's source, distinct from LIG, used by its own sleep()/

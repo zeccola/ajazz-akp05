@@ -19,7 +19,8 @@ On first use, downloads and caches these next to this file in
     the panel.
 
 build_weather_strip() draws the touch strip's weather timeline (now + the
-next few hours) from these same fonts.
+next few hours) from these same fonts, and build_bar_gauge() the card a
+strip split shows for a few seconds while the knob under it turns.
 
 Needs internet access on first use per font; after that, everything is
 read from the local cache and no network call is needed to render. The
@@ -28,6 +29,7 @@ its Dockerfile calls prefetch_fonts() at build time so the fonts ship
 inside the image (see that function for why).
 """
 
+import colorsys
 import json
 import os
 
@@ -404,3 +406,114 @@ def build_weather_strip(slots: list) -> Image.Image:
             draw.text((rx + dw + 2 * ss - px, mid - ph / 2 - py), pct, font=rain_font, fill=_RAIN)
 
     return img.resize(STRIP_IMAGE_SIZE, Image.LANCZOS)
+
+
+# --- Touch-strip gauge (what a knob is adjusting) -----------------------
+
+BAR_GAUGE_SIZE = (STRIP_IMAGE_SIZE[0] // 4, STRIP_IMAGE_SIZE[1])  # one strip split, over one knob
+_GAUGE_TRACK = (52, 55, 62)
+
+
+def gauge_colour(color, value) -> tuple:
+    """A gauge's fill colour: None for the default white, "#rrggbb", an
+    [r, g, b] list, or "hue" -- the value read as a hue angle (0-360),
+    for a knob that turns a light's colour. Slightly desaturated: pure
+    blue is too dark to read on the panel's near-black card."""
+    if color is None or color == "":
+        return TEXT_COLOR
+    if isinstance(color, str):
+        name = color.strip().lower()
+        if name == "hue":
+            r, g, b = colorsys.hsv_to_rgb((float(value) % 360) / 360, 0.8, 1)
+            return (round(r * 255), round(g * 255), round(b * 255))
+        hex_digits = name.lstrip("#")
+        if len(hex_digits) == 6:
+            try:
+                return tuple(int(hex_digits[i:i + 2], 16) for i in (0, 2, 4))
+            except ValueError:
+                pass
+    elif isinstance(color, (list, tuple)) and len(color) == 3:
+        return tuple(max(0, min(255, int(c))) for c in color)
+    raise ValueError(f"gauge color {color!r} isn't '#rrggbb', [r, g, b] or 'hue'")
+
+
+def _fit_text(draw, text: str, font, max_width: float) -> str:
+    """Cuts text down with an ellipsis until it fits max_width."""
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    while text and draw.textlength(text + "…", font=font) > max_width:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def build_bar_gauge(value, min_value=0, max_value=100, label: str = "", icon: str | None = None,
+                    text: str | None = None, color=None, size=BAR_GAUGE_SIZE) -> Image.Image:
+    """One strip split showing what the knob under it is adjusting: a
+    raised card with an optional icon and label, the value in large
+    type, and a fill bar for where the value sits between min_value and
+    max_value. The value text defaults to that position as a percentage
+    ("60%"); pass text to show something else ("240°" for a hue).
+
+    Laid out by font baselines rather than each string's ink, so the
+    card doesn't shift as the number changes under a turning knob.
+    Raises KeyError for an unknown icon name and ValueError for bad
+    numbers or a bad colour, before anything is drawn."""
+    value, lo, hi = float(value), float(min_value), float(max_value)
+    if hi <= lo:
+        raise ValueError(f"gauge max ({hi:g}) must be greater than min ({lo:g})")
+    fraction = min(1.0, max(0.0, (value - lo) / (hi - lo)))
+    if text is None:
+        text = f"{round(fraction * 100)}%"
+    fill = gauge_colour(color, value)
+    glyph = None
+    if icon:
+        codepoint = _codepoint_map().get(resolve_icon_name(icon))
+        if codepoint is None:
+            raise KeyError(f"'{icon}' isn't a known MDI icon name -- check https://pictogrammers.com/library/mdi/")
+        glyph = chr(int(codepoint, 16))
+
+    ss = _SUPERSAMPLE
+    width, height = size[0] * ss, size[1] * ss
+    img = Image.new("RGB", (width, height), _STRIP_BG)
+    draw = ImageDraw.Draw(img)
+    m = 4 * ss
+    draw.rounded_rectangle((m, m, width - m, height - m), radius=14 * ss, fill=_NOW_CARD)
+
+    pad = 16 * ss
+    inner = width - 2 * pad
+    header_h, header_gap, value_gap, track_h = 20 * ss, 10 * ss, 12 * ss, 8 * ss
+
+    value_font = _text_font_medium(32 * ss)
+    while draw.textlength(text, font=value_font) > inner and value_font.size > 14 * ss:
+        value_font = _text_font_medium(value_font.size - 2 * ss)
+    cap_h = _ink(draw, "0", value_font)[1]
+
+    has_header = bool(glyph or label)
+    block = (header_h + header_gap if has_header else 0) + cap_h + value_gap + track_h
+    top = (height - block) / 2
+
+    if has_header:
+        mid = top + header_h / 2
+        x = pad
+        if glyph:
+            icon_font = _font(header_h)
+            gw, gh, gx, gy = _ink(draw, glyph, icon_font)
+            draw.text((x - gx, mid - gh / 2 - gy), glyph, font=icon_font, fill=fill)
+            x += gw + 7 * ss
+        if label:
+            label_font = _text_font(15 * ss)
+            label_cap = _ink(draw, "H", label_font)[1]
+            shown = _fit_text(draw, str(label), label_font, pad + inner - x)
+            draw.text((x, mid + label_cap / 2), shown, font=label_font, fill=_MUTED, anchor="ls")
+        top += header_h + header_gap
+
+    draw.text((pad, top + cap_h), text, font=value_font, fill=_BRIGHT, anchor="ls")
+
+    track_top = top + cap_h + value_gap
+    draw.rounded_rectangle((pad, track_top, pad + inner, track_top + track_h), radius=track_h / 2, fill=_GAUGE_TRACK)
+    if fraction > 0:
+        # Never narrower than the bar is tall, so 1% still reads as a dot.
+        fill_w = max(track_h, inner * fraction)
+        draw.rounded_rectangle((pad, track_top, pad + fill_w, track_top + track_h), radius=track_h / 2, fill=fill)
+
+    return img.resize(size, Image.LANCZOS)
